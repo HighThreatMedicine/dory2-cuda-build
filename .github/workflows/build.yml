@@ -1,0 +1,72 @@
+name: build-dory2-windows-cuda
+
+# Manual start only. Builds unmodified source; nothing is published except a short-lived build artifact.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LLAMA_COMMIT: 98738892f86939ae07284cf42bee617f5e3fa748
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - name: Check out the source revision named on NVIDIA's Dory2.0 NVFP4-GGUF model card
+        uses: actions/checkout@v6
+        with:
+          repository: shan18/llama.cpp
+          ref: ${{ env.LLAMA_COMMIT }}
+          persist-credentials: false
+
+      - name: Install CUDA toolkit (the source tree's own setup step)
+        uses: ./.github/actions/windows-setup-cuda
+        with:
+          cuda_version: '13.5'
+          cuda_arch: x64
+
+      - name: Install Ninja
+        run: choco install ninja -y
+
+      - name: Build
+        shell: cmd
+        env:
+          HF_UI_VERSION: b12110
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          cmake -S . -B build -G Ninja ^
+            -DCMAKE_BUILD_TYPE=Release ^
+            -DGGML_CUDA=ON ^
+            -DCMAKE_CUDA_ARCHITECTURES=120 ^
+            -DGGML_NATIVE=OFF ^
+            -DBUILD_SHARED_LIBS=OFF ^
+            -DLLAMA_BUILD_SERVER=ON ^
+            -DLLAMA_BUILD_TESTS=OFF ^
+            -DLLAMA_BUILD_EXAMPLES=OFF ^
+            -DLLAMA_BUILD_APP=OFF ^
+            -DLLAMA_BUILD_UI=OFF ^
+            -DLLAMA_USE_PREBUILT_UI=ON ^
+            -DLLAMA_OPENSSL=OFF
+          if errorlevel 1 exit /b 1
+          cmake --build build --target llama-server llama-bench -j %NUMBER_OF_PROCESSORS%
+          if errorlevel 1 exit /b 1
+
+      - name: Collect files and checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item build\bin\*.exe out
+          Get-ChildItem build\bin\*.dll -ErrorAction SilentlyContinue | Copy-Item -Destination out
+          Copy-Item LICENSE out
+          "source: https://github.com/shan18/llama.cpp commit $env:LLAMA_COMMIT`ncuda: 13.5, arch 120 (Blackwell)`nrun: $env:GITHUB_RUN_ID" | Out-File out\BUILD_INFO.txt -Encoding utf8
+          Get-ChildItem out -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Tee-Object out\SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: llama-dory2-win-x64-cuda13.5-sm120
+          path: out
+          retention-days: 7
+          if-no-files-found: error
